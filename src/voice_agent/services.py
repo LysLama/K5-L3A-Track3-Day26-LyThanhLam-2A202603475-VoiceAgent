@@ -42,6 +42,20 @@ def build_stt(cfg: AgentConfig):
                 **_drop_empty(model=model, language=_language(cfg.language))
             ),
         )
+    if cfg.stt_provider == "groq":
+        from pipecat.services.groq.stt import GroqSTTService
+
+        return GroqSTTService(
+            api_key=cfg.api_key("groq"),
+            settings=GroqSTTService.Settings(
+                **_drop_empty(
+                    model=model,
+                    language=_language(cfg.language),
+                    prompt=cfg.stt_prompt,
+                    temperature=0.0,
+                )
+            ),
+        )
     raise ValueError(f"STT provider không hỗ trợ: {cfg.stt_provider}")
 
 
@@ -69,6 +83,61 @@ def build_llm(cfg: AgentConfig, system_instruction: str):
     raise ValueError(f"LLM provider không hỗ trợ: {cfg.llm_provider}")
 
 
+class EdgeTTSService:
+    """Factory wrapper kept for backwards compatibility; use _build_edge_tts."""
+
+    def __new__(
+        cls,
+        voice: str = "vi-VN-HoaiMyNeural",
+        speed: float = 1.0,
+        sample_rate: int = 24000,
+        **kwargs,
+    ):
+        from pipecat.services.tts_service import TTSService
+
+        class _EdgeTTS(TTSService):
+            def __init__(self, **inner_kwargs):
+                super().__init__(sample_rate=sample_rate, **inner_kwargs)
+                self._voice = voice
+                self._sample_rate = sample_rate
+                pct = int(round((speed - 1.0) * 100))
+                self._rate = f"+{pct}%" if pct >= 0 else f"{pct}%"
+
+            run_tts = cls.run_tts
+
+        _EdgeTTS.__name__ = "EdgeTTSService"
+        return _EdgeTTS(**kwargs)
+
+    async def run_tts(self, text: str, context_id: str):
+        import io
+
+        import av
+        import edge_tts
+        from pipecat.frames.frames import TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
+
+        yield TTSStartedFrame(context_id=context_id)
+        mp3_buf = bytearray()
+        async for chunk in edge_tts.Communicate(text, voice=self._voice, rate=self._rate).stream():
+            if chunk["type"] == "audio":
+                mp3_buf.extend(chunk["data"])
+
+        if mp3_buf:
+            container = av.open(io.BytesIO(mp3_buf), format="mp3")
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=self._sample_rate)
+            for frame in container.decode(stream):
+                for resampled in resampler.resample(frame):
+                    pcm = resampled.to_ndarray().tobytes()
+                    if pcm:
+                        yield TTSAudioRawFrame(
+                            audio=pcm,
+                            sample_rate=self._sample_rate,
+                            num_channels=1,
+                            context_id=context_id,
+                        )
+        yield TTSStoppedFrame(context_id=context_id)
+
+
 def build_tts(cfg: AgentConfig):
     model = cfg.model_for("tts")
     if cfg.tts_provider == "openai":
@@ -87,14 +156,28 @@ def build_tts(cfg: AgentConfig):
             ),
         )
     if cfg.tts_provider == "cartesia":
-        from pipecat.services.cartesia.tts import CartesiaTTSService
+        from pipecat.services.cartesia.tts import CartesiaTTSService, GenerationConfig
 
+        gen_cfg = GenerationConfig(
+            speed=max(0.6, min(1.5, cfg.tts_speed)),
+            emotion=cfg.tts_emotion or None,
+        )
         return CartesiaTTSService(
             api_key=cfg.api_key("cartesia"),
             settings=CartesiaTTSService.Settings(
-                **_drop_empty(model=model, voice=cfg.tts_voice, language=_language(cfg.language))
+                **_drop_empty(model=model, voice=cfg.tts_voice, language=_language(cfg.language)),
+                generation_config=gen_cfg,
             ),
         )
+    if cfg.tts_provider == "edge":
+        return EdgeTTSService(
+            voice=cfg.tts_voice or "vi-VN-HoaiMyNeural",
+            speed=cfg.tts_speed or 1.0,
+        )
+    if cfg.tts_provider == "gtts":
+        from .tts_gtts import build_gtts_service
+
+        return build_gtts_service(lang=cfg.language, slow=cfg.tts_speed < 0.85)
     raise ValueError(f"TTS provider không hỗ trợ: {cfg.tts_provider}")
 
 

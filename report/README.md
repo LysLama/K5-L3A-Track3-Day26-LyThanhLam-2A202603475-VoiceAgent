@@ -2,9 +2,9 @@
 
 ## Người nộp
 
-- Họ tên và MSSV (hoặc tên nhóm):
-- Lớp (L3A / L3B):
-- Domain đã chọn:
+- Họ tên và MSSV (hoặc tên nhóm): Lý Thanh Lâm — 2A202603475
+- Lớp (L3A / L3B): L3A
+- Domain đã chọn: Trợ lý Ký túc xá Sinh viên (Campus Dormitory FAQ — 18 mục kiến thức, 20 câu hỏi đánh giá)
 
 ## Video demo
 
@@ -17,6 +17,6 @@ Link video: <dán link Google Drive vào đây>
 
 | Công cụ | Dùng cho phần nào |
 | --- | --- |
-| | |
+| Antigravity (Gemini) | Hỗ trợ mở rộng provider (`groq` STT, `edge` TTS), cài đặt `TurnLatencyObserver` + lệnh CLI `voice-agent latency` (Bài tập mở rộng C), viết unit test, soạn thảo bộ FAQ mẫu và biên tập tài liệu dựa trên số liệu đo thực tế. |
 
 Không dùng AI thì ghi "Không sử dụng".

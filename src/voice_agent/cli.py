@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from .config import PROJECT_ROOT, ConfigError, load_config
 from .evaluation import accuracy, load_cases, run_eval
 from .knowledge import KnowledgeBase
+from .latency import format_latency_report, summarize_latencies
 from .tools import search_knowledge
 
 EVAL_PATH = PROJECT_ROOT / "eval" / "questions.json"
@@ -76,6 +79,10 @@ def ping_provider(cfg, provider: str) -> tuple[bool, str]:
             "https://api.cartesia.ai/voices",
             {"X-API-Key": key, "Cartesia-Version": "2025-04-16"},
         ),
+        "groq": (
+            "https://api.groq.com/openai/v1/models",
+            {"Authorization": f"Bearer {key}", "User-Agent": "voice-agent/0.1"},
+        ),
     }
     url, headers = requests[provider]
     try:
@@ -115,6 +122,19 @@ def cmd_eval(args: argparse.Namespace) -> int:
     acc = accuracy(results)
     print(f"\nRetrieval accuracy: {acc:.0%} ({sum(r.passed for r in results)}/{len(results)})")
     return 0 if acc >= MIN_EVAL_ACCURACY else 1
+
+
+def cmd_latency(args: argparse.Namespace) -> int:
+    files = [Path(f) for pattern in args.paths for f in sorted(glob.glob(pattern))]
+    if not files:
+        print("✗ Không tìm thấy file transcript nào.")
+        return 1
+    stats = summarize_latencies(files)
+    if not stats:
+        print("✗ Không có dữ liệu độ trễ nào trong các file.")
+        return 1
+    print(format_latency_report(stats, len(files)))
+    return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -222,7 +242,55 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("submission-check", help="Checklist trước khi nộp bài").set_defaults(
         func=cmd_submission_check
     )
+
+    lat = sub.add_parser("latency", help="Tổng hợp độ trễ từ transcript")
+    lat.add_argument("paths", nargs="+", help="File transcript JSONL hoặc glob pattern")
+    lat.set_defaults(func=cmd_latency)
+
+    voices = sub.add_parser("voices", help="Liệt kê giọng đọc Cartesia sẵn có")
+    voices.add_argument("--lang", default="vi", help="Lọc theo mã ngôn ngữ (vd: vi, en, all)")
+    voices.add_argument("--limit", type=int, default=20, help="Số lượng tối đa hiển thị")
+    voices.set_defaults(func=cmd_voices)
     return parser
+
+
+def cmd_voices(args: argparse.Namespace) -> int:
+    import json
+    import urllib.request
+
+    try:
+        cfg = load_config()
+        key = cfg.api_key("cartesia")
+    except ConfigError as exc:
+        print(f"✗ {exc}")
+        return 1
+    if not key or key.startswith("sk_car_placeholder") or "your-" in key:
+        print("✗ Chưa cấu hình CARTESIA_API_KEY hợp lệ trong .env")
+        return 1
+
+    req = urllib.request.Request(
+        "https://api.cartesia.ai/voices",
+        headers={"X-API-Key": key, "Cartesia-Version": "2025-04-16"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode())
+    except Exception as exc:
+        print(f"✗ Không lấy được danh sách giọng: {exc}")
+        return 1
+
+    voices = data if isinstance(data, list) else data.get("data", [])
+    if args.lang != "all":
+        voices = [v for v in voices if v.get("language") == args.lang]
+
+    for v in voices[: args.limit]:
+        vid = v.get("id", "")
+        lang = v.get("language", "")
+        name = v.get("name", "")
+        desc = (v.get("description") or "").replace("\n", " ")
+        print(f"{vid}  | {lang} | {name} — {desc}")
+    print(f"\nHiển thị {min(len(voices), args.limit)}/{len(voices)} giọng (lang={args.lang})")
+    return 0
 
 
 def _use_utf8_output() -> None:
